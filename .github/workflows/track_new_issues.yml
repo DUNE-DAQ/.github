@@ -3,16 +3,22 @@ name: Run "Add issue to project"
 on:
   workflow_call: 
     secrets:
-      BOT_CI_ISSUES:
+      TRACKING_PROJECT_APP_KEY:
         required: true
 
 jobs:
   track_issue:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app-token
+        with:
+          client-id: ${{ vars.TRACKING_PROJECT_APP_ID }}
+          private-key: ${{ secrets.TRACKING_PROJECT_APP_KEY }}
+
       - name: Get project data
         env:
-          GITHUB_TOKEN: ${{ secrets.BOT_CI_ISSUES }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           ORGANIZATION: DUNE-DAQ
           PROJECT_NUMBER: 5
         run: |
@@ -29,7 +35,7 @@ jobs:
                     
       - name: Add issue to project
         env:
-          GITHUB_TOKEN: ${{ secrets.BOT_CI_ISSUES }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUE_ID: ${{ github.event.issue.node_id }}
         run: |
           item_id="$( gh api graphql -f query='
