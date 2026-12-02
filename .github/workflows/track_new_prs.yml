@@ -20,8 +20,8 @@ jobs:
       - name: Add pull request to project
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          OWNER: DUNE-DAQ
           PROJECT_NUMBER: 5
+          OWNER: DUNE-DAQ
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
           gh project item-add "$PROJECT_NUMBER" --owner "$OWNER" --url "$PR_URL"
