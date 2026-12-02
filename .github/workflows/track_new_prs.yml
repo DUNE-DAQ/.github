@@ -17,34 +17,11 @@ jobs:
           private-key: ${{ secrets.TRACKING_PROJECT_APP_KEY }}
           owner: DUNE-DAQ
 
-      - name: Get project data
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-          ORGANIZATION: DUNE-DAQ
-          PROJECT_NUMBER: 5
-        run: |
-          gh api graphql -f query='
-            query($org: String!, $number: Int!) {
-              organization(login: $org){
-                projectV2(number: $number) {
-                  id
-                }
-              }
-            }' -f org=$ORGANIZATION -F number=$PROJECT_NUMBER > project_data.json
-
-          echo 'PROJECT_ID='$(jq '.data.organization.projectV2.id' project_data.json) >> $GITHUB_ENV
-                    
       - name: Add pull request to project
         env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: DUNE-DAQ
+          PROJECT_NUMBER: 5
+          PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-            PR_NUMBER=${{ github.event.pull_request.number }}
-            node_id=`curl -H "Accept: application/vnd.github.v3+json" https://api.github.com/repos/${{ github.repository }}/pulls/${PR_NUMBER} | jq '.node_id'`
-            item_id="$( gh api graphql -f query='
-            mutation($project:ID!, $issue:ID!) {
-              addProjectV2ItemById(input: {projectId: $project, contentId: $issue}) {
-                item {
-                  id
-                }
-              }
-            }' -f project=$PROJECT_ID -f issue=$node_id --jq '.data.addProjectV2ItemById.item.id')"    
+          gh project item-add "$PROJECT_NUMBER" --owner "$OWNER" --url "$PR_URL"
