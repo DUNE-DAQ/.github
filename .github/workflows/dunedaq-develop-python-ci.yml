@@ -230,9 +230,7 @@ jobs:
           -v "${GITHUB_WORKSPACE}:/ghw" \
           -w /ghw \
           $IMAGE \
-          /ghw/dbt_wrapper.sh cd pythoncode/$REPO && \
-                              pytest --junitxml=junit/test-results.xml \
-                              --cov=$REPO --cov-report=html
+          /ghw/dbt_wrapper.sh bash -c "cd pythoncode/$REPO && pytest --junitxml=junit/test-results.xml --cov=$REPO --cov-report=html"
 
     - name: Path checks
       run: |
