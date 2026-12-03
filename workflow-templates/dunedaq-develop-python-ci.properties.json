@@ -1,0 +1,8 @@
+{
+    "name": "dunedaq-develop CI for FarDet Python packages",
+    "description": "DUNE DAQ Develop branch CI workflow for FarDet Python packages.",
+    "iconName": "python-icon",
+    "categories": [
+        "Python"
+    ]
+}

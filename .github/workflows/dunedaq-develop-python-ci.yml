@@ -1,0 +1,346 @@
+name: Python Single-Package CI
+description: >-
+  CI checks for Python DUNE DAQ packages.
+
+  All checks are run in one job with separate reporting jobs. This avoids
+  repeated 'docker pull' calls which can take several minutes, while allowing
+  for individual checks to appear in the GitHub output. Each check
+  runs in an image spun off the latest container of the appropriate type
+  (stable, candidate, or nightly).
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      caller_event_name:
+        default: 'schedule'
+        type: string
+        description: "Flag to distinguish between e.g. schedule and pull request"
+      caller_branch:
+        type: string
+        default: 'develop'
+        description: "Override the caller's branch for testing purposes (not to be used in scheduled/PR runs)"
+      target_branch:
+        type: string
+        default: 'develop'
+        description: "Branch this change targets (e.g. develop). Affects the release image and whether matching feature branches are cloned. Leave blank to use the current branch."
+      repository:
+        type: string
+        default: 'DUNE-DAQ/hdf5libs'
+        description: "Optionally specify owner/repository for testing purposes (not to be used in scheduled/PR runs)"
+  workflow_call:
+    inputs:
+      caller_event_name:
+        required: true
+        type: string
+        description: "Flag to distinguish between e.g. schedule and pull request"
+      caller_branch:
+        type: string
+        default: ''
+        description: "Override the caller's branch for testing purposes (not to be used in scheduled/PR runs)"
+      target_branch:
+        type: string
+        default: ''
+        description: "Branch this change targets (e.g. develop). Affects the release image and whether matching feature branches are cloned. Leave blank to use the current branch."
+      repository:
+        type: string
+        default: ${{ github.repository }}
+        description: "Optionally specify a repository for testing purposes (not to be used in scheduled/PR runs)"
+
+env:
+  CALLER_BRANCH: ${{ inputs.caller_branch || github.head_ref || github.ref_name }}
+  TARGET_BRANCH: ${{ inputs.target_branch || github.base_ref || github.ref_name }}
+
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      repo_name: ${{ steps.set_repo_name.outputs.repo_name }}
+      image: ${{ steps.get_release_info.outputs.image }}
+      dbt_args: ${{ steps.get_release_info.outputs.dbt_args }}
+      release_name: ${{ steps.get_release_info.outputs.release_name }}
+    steps:
+      - uses: cvmfs-contrib/github-action-cvmfs@d705955b32075b4b0178f3a0160b6fe527483cf8
+        with:
+          cvmfs_repositories: 'dunedaq.opensciencegrid.org,dunedaq-development.opensciencegrid.org'
+
+      - id: set_repo_name
+        run: |
+          # e.g., "DUNE-DAQ/hdf5libs" -> "hdf5libs"
+          REPOSITORY=${{ inputs.repository }}
+          echo "repo_name=${REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: checkout package for CI
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.repository }}
+          path:       ${{ steps.set_repo_name.outputs.repo_name }}
+          ref:        ${{ env.TARGET_BRANCH }}
+
+      - id: check
+        run: |
+          if [[ "$CALLER_BRANCH" != "$TARGET_BRANCH" ]]; then
+            echo "should_run=true" >> $GITHUB_OUTPUT
+          else
+
+            cd $GITHUB_WORKSPACE/${{ steps.set_repo_name.outputs.repo_name }}
+            commit_time=$( git log -1 --format=%ct )
+            current_time=$( date +%s )
+
+            time_since_last_commit=$(( current_time - commit_time ))
+            max_time_since_push=90
+
+            if (( $time_since_last_commit > $max_time_since_push )); then
+              echo "should_run=true" >> $GITHUB_OUTPUT
+            else
+              echo "should_run=false" >> $GITHUB_OUTPUT
+              echo "Single repo CI will not proceed as this appears to be triggered by a merge or a push (last commit to $TARGET_BRANCH was $time_since_last_commit seconds ago)"
+              exit 0
+            fi
+          fi
+
+      - id: get_release_info
+        run: |
+          case "$TARGET_BRANCH" in
+            prep-release/*)
+              image="ghcr.io/dune-daq/candidate-release-alma9:latest"
+              dbt_args="-b candidate"
+              release_name="$( ls -tr /cvmfs/dunedaq-development.opensciencegrid.org/candidates/ | grep fddaq | tail -1 )" ;;
+            patch/*)
+              image="ghcr.io/dune-daq/stable-release-alma9:latest"
+              dbt_args=""
+              release_name="$( ls -tr /cvmfs/dunedaq.opensciencegrid.org/spack/releases/ | grep fddaq | tail -1 )" ;;
+            *)
+              image="ghcr.io/dune-daq/nightly-release-alma9:development_v5"
+              dbt_args="-n"
+              release_name="$( ls -tr /cvmfs/dunedaq-development.opensciencegrid.org/nightly/ | grep fddaq | tail -1 )" ;;
+          esac
+          {
+            echo "image=$image"
+            echo "dbt_args=$dbt_args"
+            echo "release_name=$release_name"
+          } >> "$GITHUB_OUTPUT"
+
+          cat "$GITHUB_OUTPUT"
+  
+
+  run_checks:
+    needs: setup
+    if: ${{ needs.setup.outputs.should_run == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      matrix:
+        include:
+          - os_name: "a9"
+    outputs:
+      unit_test_report_found: ${{ steps.unit_test_html.outputs.report_found }}
+    env:
+      REPO: ${{ needs.setup.outputs.repo_name }}
+      DBT_ARGS: ${{ needs.setup.outputs.dbt_args }}
+      IMAGE: ${{ needs.setup.outputs.image }}
+      RELEASE_NAME: ${{ needs.setup.outputs.release_name }}
+
+    steps:
+    - name: Checkout daq-release
+      uses: actions/checkout@v7
+      with:
+        repository: DUNE-DAQ/daq-release
+        path: daq-release
+
+    - name: checkout package for CI
+      uses: actions/checkout@v7
+      with:
+        repository: ${{ inputs.repository }}
+        path:       ${{ env.REPO }}
+        ref:        ${{ env.CALLER_BRANCH }}
+
+    - name: Generate dbt wrapper script
+      run: |
+        cat << 'EOF' > dbt_wrapper.sh
+        #!/bin/bash
+        set -eo pipefail
+        source /cvmfs/dunedaq.opensciencegrid.org/setup_dunedaq.sh
+        setup_dbt latest
+        cd dev-${{ matrix.os_name }}
+        source env.sh
+        if [[ -d "sourcecode/dbe" ]]; then
+          spack load dbe
+        fi
+        exec "$@"
+        EOF
+        
+        chmod +x dbt_wrapper.sh
+        cat dbt_wrapper.sh
+
+    - name: setup build area
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        cat << EOF > setup_build_area.sh
+        #!/bin/bash
+        set -eo pipefail
+        source /cvmfs/dunedaq.opensciencegrid.org/setup_dunedaq.sh
+        setup_dbt latest
+
+        dbt-create ${{ env.DBT_ARGS }} \
+                   ${{ env.RELEASE_NAME }} \
+                   dev-${{ matrix.os_name }} || exit 11
+        cd dev-${{ matrix.os_name }}
+        source env.sh
+        cd pythoncode
+        if [[ "$CALLER_BRANCH" == "$TARGET_BRANCH" ]]; then
+          cp -pr /ghw/$REPO .
+        else   # Someone opened a PR
+          export GITHUB_TOKEN=$GITHUB_TOKEN
+          /ghw/daq-release/scripts/clone_all_packages_with_branch.py --branch $CALLER_BRANCH --package-group coredaq
+          /ghw/daq-release/scripts/clone_all_packages_with_branch.py --branch $CALLER_BRANCH --package-group fddaq
+          /ghw/daq-release/scripts/clone_all_packages_with_branch.py --branch $CALLER_BRANCH --package-group pymodules
+        fi
+
+        if [[ -d "./dbe" ]]; then
+          spack load dbe
+        fi
+
+        dbt-workarea-env
+        dbt-build
+
+        cd $REPO
+        pip install ".[dev]"
+        EOF
+
+        chmod +x setup_build_area.sh
+        cat setup_build_area.sh
+
+        docker run --rm \
+          -v "${GITHUB_WORKSPACE}:/ghw" \
+          -w /ghw \
+          $IMAGE \
+          /ghw/setup_build_area.sh
+
+    - name: Run unit tests
+      run: |
+        docker run --rm \
+          -v "${GITHUB_WORKSPACE}:/ghw" \
+          -w /ghw \
+          $IMAGE \
+          /ghw/dbt_wrapper.sh cd pythoncode/$REPO && \
+                              pytest --junitxml=junit/test-results.xml \
+                              --cov=$REPO --cov-report=html
+
+    - name: Path checks
+      run: |
+        pwd
+        ls -lrt
+        find . -name test-results.xml -type f
+        find . -name htmlcov -type d
+
+    - name: Publish JUnit test report
+      uses: mikepenz/action-junit-report@v6
+      if: ${{ !cancelled() }}
+      with:
+        check_name: "Pytest Results"
+        report_paths: dev-a9/pythoncode/${{ env.REPO }}/junit/test-results.xml
+
+    - name: Prepare HTML coverage report
+      id: unit_test_html
+      run: |
+        report_dir=$(find dev-a9 -type d -path '*/pythoncode/$REPO/htmlcov' -print -quit)
+        if [[ -z "$report_dir" || ! -f "$report_dir/index.html" ]]; then
+          echo "::error::Could not find the HTML coverage report"
+          echo "report_found=false" >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        mkdir -p coverage-report
+        cp -a "$report_dir"/. coverage-report/
+        echo "report_found=true" >> "$GITHUB_OUTPUT"
+
+    - name: Upload coverage report (HTML)
+      uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() && github.event_name == 'push' }}
+      with:
+        name: html-coverage-report
+        path: coverage-report/
+        retention-days: 1
+
+  publish-coverage:
+    name: Publish Coverage of unit tests
+    needs: run_checks
+    if: github.event_name == 'push' && needs.run_checks.outputs.unit_test_report_found == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: write # Allows actions-gh-pages to push HTML to gh-pages branch
+
+    steps:
+      - name: Download HTML coverage artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: html-coverage-report
+          path: htmlcov
+
+      - name: Deploy HTML coverage to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: htmlcov
+          destination_dir: coverage/${{ github.ref_name }}
+          publish_branch: gh-pages
+          keep_files: true
+
+
+  check_docs_links:
+    runs-on: ubuntu-latest
+    name: Check docs links
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: ${{ inputs.repository }}
+        ref:        ${{ env.CALLER_BRANCH }}
+
+    - name: Check links
+      uses: lycheeverse/lychee-action@649b0e4890508ea3e11ea6b3ee35ce899a25afd5
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        fail: false
+        failIfEmpty: false
+        args: >
+          --exclude-path '(^|/)docs/graph/README\.md$'
+          --accept 200,403
+          --exclude '^https://twiki\.cern\.ch/.*'
+          --exclude '^https://cernbox\.cern\.ch\.*'
+          --exclude '^https://indico\..*'
+          --exclude '^https://wiki\.dunescience\.org/.*'
+          --exclude '^https://github\.com/DUNE-DAQ/drunc/wiki/Archive:.*'
+          --github-token ${{ env.GITHUB_TOKEN }}
+          .
+
+    - name: Upload link checker log
+      uses: actions/upload-artifact@v7
+      with:
+        name: link_checker_log
+        path: ./lychee/out.md
+
+    - name: Raise links errors
+      run: |
+        num_errors=$(awk -F'|' '/Errors/ {gsub(/ /, "", $3); print $3}' lychee/out.md)
+        num_unknown=$(awk -F'|' '/Unknown/ {gsub(/ /, "", $3); print $3}' lychee/out.md)
+
+        if (( ${num_errors:-0} > 0 || ${num_unknown:-0} > 0 )); then
+          echo "::error::Found $num_errors broken and $num_unknown unknown links. See this run's summary page:"
+          echo "::error::${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          exit 1
+        fi
