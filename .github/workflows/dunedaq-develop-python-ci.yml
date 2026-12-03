@@ -141,6 +141,7 @@ jobs:
           - os_name: "a9"
     outputs:
       unit_test_report_found: ${{ steps.unit_test_html.outputs.report_found }}
+      unit_test_results_found: ${{ steps.unit_test_html.outputs.test_results_found }}
     env:
       REPO: ${{ needs.setup.outputs.repo_name }}
       DBT_ARGS: ${{ needs.setup.outputs.dbt_args }}
@@ -226,17 +227,32 @@ jobs:
 
     - name: Run unit tests
       run: |
+        rc=0
         docker run --rm \
           -v "${GITHUB_WORKSPACE}:/ghw" \
           -w /ghw \
           $IMAGE \
-          /ghw/dbt_wrapper.sh bash -c "cd pythoncode/$REPO && pytest --junitxml=junit/test-results.xml --cov=$REPO --cov-report=html"
+          /ghw/dbt_wrapper.sh bash -c "cd pythoncode/$REPO && pytest --junitxml=junit/test-results.xml --cov=$REPO --cov-report=html" \
+          || rc=$?
+        if [[ $rc -eq 5 ]]; then
+          echo "::warning::No tests collected"
+          exit 0
+        fi
+        exit $rc
 
     - name: Path checks
       run: |
         pwd
         ls -lrt
-        find . -name test-results.xml -type f
+
+        results=dev-a9/pythoncode/${{ env.REPO }}/junit/test-results.xml
+        if [[ -f "$results" ]]; then
+          echo "test_results_found=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::$results not found; skipping upload step"
+          echo "test_results_found=false" >> "$GITHUB_OUTPUT"
+        fi
+
         find . -name htmlcov -type d
 
     - name: Publish JUnit test report
