@@ -270,6 +270,11 @@ jobs:
         path: coverage-report/
         retention-days: 1
 
+    - name: Lint with ruff
+      id: ruff
+      run: |
+        ruff check --output-format=github
+
   publish-coverage:
     name: Publish Coverage of unit tests
     needs: run_checks
