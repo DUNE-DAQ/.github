@@ -293,7 +293,11 @@ jobs:
     - name: Lint with ruff
       id: ruff
       run: |
-        ruff check --output-format=github
+        docker run --rm \
+          -v "${GITHUB_WORKSPACE}:/ghw" \
+          -w /ghw \
+          $IMAGE \
+          /ghw/setup_build_area.sh bash -c "cd pythoncode/$REPO && ruff check --output-format=github"
 
   publish-coverage:
     name: Publish Coverage of unit tests
