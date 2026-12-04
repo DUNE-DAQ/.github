@@ -268,11 +268,11 @@ jobs:
     - name: Prepare HTML coverage report
       id: unit_test_html
       run: |
-        report_dir=$(find dev-a9 -type d -path '*/pythoncode/$REPO/htmlcov' -print -quit)
-        echo "$report_dir"
+        report_dir="$GITHUB_WORKSPACE/dev-a9/pythoncode/$REPO/htmlcov"
+        echo "report_dir: $report_dir"
+        echo "Contents:"
         ls -lrt
-        find . -name index.html -type f
-        if [[ -z "$report_dir" || ! -f "$report_dir/index.html" ]]; then
+        if [[ ! -f "${report_dir}/index.html" ]]; then
           echo "::error::Could not find the HTML coverage report"
           echo "report_found=false" >> "$GITHUB_OUTPUT"
           exit 1
