@@ -297,7 +297,7 @@ jobs:
           -v "${GITHUB_WORKSPACE}:/ghw" \
           -w /ghw \
           $IMAGE \
-          /ghw/setup_build_area.sh bash -c "cd pythoncode/$REPO && ruff check --output-format=github"
+          /ghw/dbt_wrapper.sh bash -c "cd pythoncode/$REPO && ruff check --output-format=github"
 
   publish-coverage:
     name: Publish Coverage of unit tests
