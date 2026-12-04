@@ -147,6 +147,8 @@ jobs:
       DBT_ARGS: ${{ needs.setup.outputs.dbt_args }}
       IMAGE: ${{ needs.setup.outputs.image }}
       RELEASE_NAME: ${{ needs.setup.outputs.release_name }}
+    permissions:
+      checks: write   # For action-junit-report
 
     steps:
     - name: Checkout daq-release
@@ -241,6 +243,7 @@ jobs:
         exit $rc
 
     - name: Path checks
+      id: test_results
       run: |
         pwd
         ls -lrt
@@ -278,7 +281,7 @@ jobs:
 
     - name: Upload coverage report (HTML)
       uses: actions/upload-artifact@v7
-      if: ${{ !cancelled() && github.event_name == 'push' }}
+      if: ${{ steps.unit_test_html.outputs.report_found }}
       with:
         name: html-coverage-report
         path: coverage-report/
